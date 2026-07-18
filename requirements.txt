@@ -1,7 +1,7 @@
 fastapi
 uvicorn
 python-dotenv
-openai
+google-generativeai
 langchain-community
 langchain-text-splitters
 langchain-huggingface

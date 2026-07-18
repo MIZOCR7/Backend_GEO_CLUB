@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 # AI Imports
-from openai import OpenAI
+import google.generativeai as genai
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEmbeddings
 
@@ -24,15 +24,13 @@ dotenv_path = BASE_DIR / ".env"
 if dotenv_path.exists():
     load_dotenv(dotenv_path)
 
-github_token = os.getenv("GITHUB_TOKEN")
-if not github_token:
-    print("❌ CRITICAL ERROR: GITHUB_TOKEN not found.")
+gemini_api_key = os.getenv("GEMINI_API_KEY")
+if not gemini_api_key:
+    print("❌ CRITICAL ERROR: GEMINI_API_KEY not found.")
     sys.exit(1)
 
-client = OpenAI(
-    base_url="https://models.github.ai/inference",
-    api_key=github_token,
-)
+genai.configure(api_key=gemini_api_key)
+model = genai.GenerativeModel("gemini-3.1-flash-lite-preview")
 
 CLUB_INFO = {
     "name": "Geology Club",
@@ -63,7 +61,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             print(f"⚠️ Error loading DB: {e}")
     else:
-        print("⚠️ No database found! Please run the builder script first.")
+        print(f"⚠️ No database found at: {DB_PATH}")
     
     yield
     print("🛑 API Shutting down...")
@@ -142,40 +140,44 @@ def get_professor_response(user_input: str, history: List[Message]) -> str:
     - Make it student-friendly but academically accurate
     """
 
-    # 3. Build Safe Message Chain (Prevents "Jailbreak" Error)
-    messages = [{"role": "system", "content": system_instruction}]
-    
-    # Add History
-    for msg in history[-6:]:
-        # Map frontend roles to OpenAI roles
-        role = "user" if msg.role in ["Student", "user"] else "assistant"
-        messages.append({"role": role, "content": msg.content})
-    
-    # Add Current Question
-    messages.append({"role": "user", "content": user_input})
-
     try:
-        response = client.chat.completions.create(
-            messages=messages,
-            model="gpt-4o",
-            temperature=0.2,  # Lower for better accuracy
-            max_tokens=2000,
-            top_p=0.9,
+        # Format messages for Gemini (concatenate system + history + current question)
+        full_prompt = system_instruction + "\n\n--- CONVERSATION ---\n"
+        
+        # Add history
+        for msg in history[-6:]:
+            role = "Student" if msg.role in ["Student", "user"] else "Professor"
+            full_prompt += f"{role}: {msg.content}\n"
+        
+        # Add current question
+        full_prompt += f"Student: {user_input}\n\nProfessor:"
+        
+        # Call Gemini API
+        response = model.generate_content(
+            full_prompt,
+            generation_config=genai.types.GenerationConfig(
+                temperature=0.2,
+                max_output_tokens=2000,
+                top_p=0.9,
+            ),
         )
-        result = response.choices[0].message.content
+        
+        result = response.text
         if not result or result.strip() == "":
             return "⚠️ The AI professor couldn't generate a response. Please try rephrasing your question."
         return result
     except Exception as e:
         error_msg = str(e).lower()
-        if "content_filter" in error_msg or "safety" in error_msg:
+        if "content_filter" in error_msg or "safety" in error_msg or "safety rating" in error_msg:
             return "⚠️ Your message was flagged by our safety filter. Please try asking your question differently."
-        elif "timeout" in error_msg or "deadline" in error_msg:
+        elif "timeout" in error_msg or "deadline" in error_msg or "deadline exceeded" in error_msg:
             return "⚠️ The response took too long. Please try again."
-        elif "401" in error_msg or "authentication" in error_msg:
-            return "⚠️ System authentication error. Please contact the administrator."
+        elif "401" in error_msg or "authentication" in error_msg or "unauthenticated" in error_msg:
+            return "⚠️ System authentication error. Please check the API key in .env file."
+        elif "quota" in error_msg or "rate_limit" in error_msg:
+            return "⚠️ API quota exceeded. Please try again later."
         else:
-            return f"⚠️ Connection error. Please try again in a moment."
+            return "⚠️ Connection error. Please try again in a moment."
 
 # ==========================================
 # 6. ENDPOINTS
